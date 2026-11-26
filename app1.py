@@ -753,7 +753,7 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
 
         raw_text = ""
         last_err = None
-        for attempt in range(2):
+        for _ in range(2):
             try:
                 resp = _call_prd_model(chat_model)
                 raw_text = resp.text or ""
@@ -795,11 +795,6 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
                         prd_explanation = line.split(":", 1)[-1].strip()
             if not prd_explanation:
                 prd_explanation = raw_text.strip()
-        except Exception as e:
-            prd_status = "NOT FOLLOWED"
-            prd_explanation = (
-                f"PRD check failed due to AI error ({type(e).__name__}: {e})."
-            )
 
     prd_passed = prd_status == "FOLLOWED"
     both_passed = coherence_passed and prd_passed
