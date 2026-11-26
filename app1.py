@@ -730,26 +730,57 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
         prd_explanation = "Gemini API is unavailable to verify PRD instructions."
     else:
         prompt = (
-            "You are a strict QA Lead. Compare the following Bug Report against the provided Product Requirements Document (PRD).\n\n"
+            "You are a strict QA Lead. Compare the Bug Report against the PRD.\n\n"
             "INSTRUCTIONS:\n"
-            "1. Check whether the bug report's 'Expected Behavior' and reported flow follow the rules/instructions in the PRD.\n"
-            "2. Respond with PRD_STATUS: FOLLOWED only if the expected behavior aligns with the PRD requirements, or PRD_STATUS: NOT_FOLLOWED if it contradicts, violates, or does not follow the PRD instructions.\n"
-            "3. Quote or reference the specific section/rule from the PRD and explain briefly.\n\n"
+            "1. Check if the bug report's 'Expected Behavior' aligns with the PRD requirements and scope.\n"
+            "2. A real bug where Actual Result fails a valid PRD requirement is STILL FOLLOWED if Expected Behavior aligns with the PRD.\n"
+            "3. Use NOT_FOLLOWED if Expected Behavior contradicts the PRD, is out of scope / not a bug per the PRD, or relies on false claims.\n\n"
             "Respond using this exact format:\n"
             "PRD_STATUS: [FOLLOWED or NOT_FOLLOWED]\n"
-            "EXPLANATION: [Concise explanation quoting the PRD]\n\n"
-            f"--- PRD EXTRACT ---\n{prd_text[:4000]}\n\n"
+            "EXPLANATION: [Brief explanation quoting the PRD]\n\n"
+            f"--- PRD EXTRACT ---\n{prd_text[:2500]}\n\n"
             f"--- BUG REPORT ---\n{bug_report}"
         )
-        try:
-            resp = chat_model.generate_content(
+
+        def _call_prd_model(mdl):
+            return mdl.generate_content(
                 prompt,
                 generation_config=genai.types.GenerationConfig(
-                    temperature=0.0, max_output_tokens=600
+                    temperature=0.0, max_output_tokens=250
                 ),
-                request_options={"timeout": 45.0},
+                request_options={"timeout": 60.0},
             )
-            raw_text = resp.text or ""
+
+        raw_text = ""
+        last_err = None
+        for attempt in range(2):
+            try:
+                resp = _call_prd_model(chat_model)
+                raw_text = resp.text or ""
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                time.sleep(1.0)
+
+        if last_err is not None and GEMINI_API_KEY:
+            try:
+                fallback_mdl = genai.GenerativeModel(
+                    model_name="models/gemini-3.5-flash-lite",
+                    system_instruction="You are a strict QA Lead. Be concise.",
+                )
+                resp = _call_prd_model(fallback_mdl)
+                raw_text = resp.text or ""
+                last_err = None
+            except Exception as fallback_exc:
+                last_err = fallback_exc
+
+        if last_err is not None:
+            prd_status = "NOT FOLLOWED"
+            prd_explanation = (
+                f"PRD check failed due to AI error ({type(last_err).__name__}: {last_err})."
+            )
+        else:
             upper_text = raw_text.upper()
             if "PRD_STATUS:" in upper_text:
                 for line in raw_text.splitlines():
