@@ -197,6 +197,7 @@ def load_chat_model():
             if "generateContent" in m.supported_generation_methods
         ]
         preferred = [
+            "models/gemini-4-hydrogen",
             "models/gemini-3.8-flash",
             "models/gemini-3.5-flash-lite",
         ]
@@ -668,7 +669,7 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
                     break
             return verdict, reason, max(confidence, 85), metrics
         except Exception as exc:
-            metrics["gemini_error"] = type(exc).__name__
+            metrics["gemini_error"] = f"{type(exc).__name__}: {exc}"
 
     if absurd_hits:
         return (
@@ -738,7 +739,7 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
             "Respond using this exact format:\n"
             "PRD_STATUS: [FOLLOWED or NOT_FOLLOWED]\n"
             "EXPLANATION: [Concise explanation quoting the PRD]\n\n"
-            f"--- PRD EXTRACT ---\n{prd_text[:12000]}\n\n"
+            f"--- PRD EXTRACT ---\n{prd_text[:4000]}\n\n"
             f"--- BUG REPORT ---\n{bug_report}"
         )
         try:
@@ -747,7 +748,7 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
                 generation_config=genai.types.GenerationConfig(
                     temperature=0.0, max_output_tokens=600
                 ),
-                request_options={"timeout": 20.0},
+                request_options={"timeout": 45.0},
             )
             raw_text = resp.text or ""
             upper_text = raw_text.upper()
@@ -755,14 +756,20 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
                 for line in raw_text.splitlines():
                     if "PRD_STATUS:" in line.upper():
                         val = line.split(":", 1)[-1].strip().upper()
-                        prd_status = "FOLLOWED" if "NOT_FOLLOWED" not in val and "FOLLOWED" in val else "NOT FOLLOWED"
+                        prd_status = (
+                            "FOLLOWED"
+                            if "NOT_FOLLOWED" not in val and "FOLLOWED" in val
+                            else "NOT FOLLOWED"
+                        )
                     elif "EXPLANATION:" in line.upper():
                         prd_explanation = line.split(":", 1)[-1].strip()
             if not prd_explanation:
                 prd_explanation = raw_text.strip()
         except Exception as e:
             prd_status = "NOT FOLLOWED"
-            prd_explanation = f"PRD check failed due to AI error ({type(e).__name__})."
+            prd_explanation = (
+                f"PRD check failed due to AI error ({type(e).__name__}: {e})."
+            )
 
     prd_passed = prd_status == "FOLLOWED"
     both_passed = coherence_passed and prd_passed
@@ -821,7 +828,7 @@ def generate_ai_response(
             f"**Assigned Routing Component:** `{local_route}`\n"
             f"**Validation Status:** {prediction_status}\n\n"
             f"#### Raw Description:\n{bug_report_context}\n\n"
-            f"> *Note: Gemini API unavailable ({type(e).__name__}). Structural data was preserved using localized NLP components.*"
+            f"> *Note: Gemini API unavailable ({type(e).__name__}: {e}). Structural data was preserved using localized NLP components.*"
         )
         return fallback
 
@@ -930,18 +937,28 @@ with st.sidebar:
                         label = f"{doc.get('title', 'Report')} ({str(doc.get('timestamp', '')).split()[0]})"
                         if st.button(label, key=f"hist_{sid}", use_container_width=True):
                             sess_data = db.sessions.find_one({"session_id": sid}) or {}
+                            saved_coh = sess_data.get("coherence_status", "PENDING")
+                            restored_verdict = (
+                                saved_coh
+                                if saved_coh
+                                in (
+                                    "BOTH PASSED",
+                                    "NOT COHERENT OR NOT FOLLOWED THE INSTRUCTIONS",
+                                )
+                                else ""
+                            )
                             st.session_state.update(
                                 {
                                     "session_id": sid,
                                     "current_report": sess_data.get("bug_report", ""),
                                     "prediction": sess_data.get("prediction", ""),
                                     "confidence": sess_data.get("confidence", 0.0),
-                                    "coherence_status": sess_data.get(
-                                        "coherence_status", "PENDING"
-                                    ),
+                                    "coherence_status": saved_coh,
                                     "coherence_reason": sess_data.get(
                                         "coherence_reason", ""
                                     ),
+                                    "combined_verdict": restored_verdict,
+                                    "combined_details": None,
                                     "phase1_ms": sess_data.get("phase1_ms", 0),
                                     "phase2_ms": sess_data.get("phase2_ms", 0),
                                 }
@@ -1015,15 +1032,18 @@ with tab_workspace:
             "Input the defect description below to run Phase 1 structural validation."
         )
         default_text = st.session_state.get("draft_report", "")
-        if sample_df is not None:
+        if sample_df is not None and not sample_df.empty and len(sample_df.columns) >= 1:
             opts = ["-- Type manually --"] + [
                 f"Ticket #{i+1}: {r[sample_df.columns[0]]}"
                 for i, r in sample_df.iterrows()
             ]
             sel = st.selectbox("Load sample ticket:", opts)
             if sel != "-- Type manually --":
-                idx = int(sel.split("#")[1].split(":")[0]) - 1
-                default_text = str(sample_df.iloc[idx][sample_df.columns[-1]])
+                match = re.search(r"#(\d+):", sel)
+                if match:
+                    idx = int(match.group(1)) - 1
+                    if 0 <= idx < len(sample_df):
+                        default_text = str(sample_df.iloc[idx][sample_df.columns[-1]])
 
         user_input = st.text_area(
             "Defect Description",
