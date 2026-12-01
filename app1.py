@@ -594,10 +594,11 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
         "has_expected": False,
         "has_actual": False,
         "absurd_hits": 0,
+        "coherence_engine": "Local Rules",
     }
 
     if not text:
-        return "UNVERIFIED", "No report provided.", confidence, metrics
+        return "UNVERIFIED", "[Local Rules] No report provided.", confidence, metrics
 
     relevance, matched = calculate_relevance_score(text)
     similarity = calculate_sentence_similarity(text)
@@ -648,18 +649,19 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
             "3. Only output COHERENT if 100% of the text describes a legitimate software problem or configuration.\n\n"
             "Respond EXACTLY in this format:\n"
             "VERDICT: [COHERENT or CONTRADICTORY]\n"
-            "REASON: [If contradictory, quote the exact bad phrase. If coherent, write 'Semantic logic verified']"
+            "REASON: [If contradictory, quote the exact bad phrase. If coherent, write 'AI / Gemini passed']"
         )
         try:
             response = chat_model.generate_content(
                 prompt,
                 generation_config=genai.types.GenerationConfig(
-                    temperature=0.0, max_output_tokens=300
+                    temperature=0.0, max_output_tokens=200
                 ),
                 request_options={"timeout": 15.0},
             )
             res = (response.text or "").upper()
             verdict = "CONTRADICTORY" if "CONTRADICTORY" in res else "COHERENT"
+            metrics["coherence_engine"] = "AI / Gemini"
 
             if verdict == "CONTRADICTORY":
                 reason = "Contradictory phrasing detected."
@@ -667,28 +669,23 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
                     if "REASON:" in line.upper():
                         reason = line.split(":", 1)[-1].replace("**", "").strip()
                         break
-                return verdict, reason, max(confidence, 85), metrics
+                return verdict, f"[AI / Gemini] {reason}", max(confidence, 85), metrics
 
             return (
                 "COHERENT",
-                "Verified by Gemini (local checks also passed).",
+                "AI / Gemini passed. This does not guarantee semantic correctness.",
                 max(confidence, 85),
                 metrics,
             )
         except Exception as exc:
             metrics["gemini_error"] = f"{type(exc).__name__}: {exc}"
 
-    coherence_engine = (
-        "AI (Gemini)"
-        if (use_gemini and chat_model is not None and "gemini_error" not in metrics)
-        else "Local Rules"
-    )
-    metrics["coherence_engine"] = coherence_engine
+    metrics["coherence_engine"] = "Local Rules"
 
     if absurd_hits:
         return (
             "CONTRADICTORY",
-            "Local anomaly rule: Detected surreal, satirical, or physically impossible claims (e.g., sentient hardware or absurd environmental steps).",
+            "Local passed anomaly rule: Detected surreal, satirical, or physically impossible claims (e.g., sentient hardware or absurd environmental steps).",
             confidence,
             metrics,
         )
@@ -696,35 +693,35 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
     if contradictions:
         return (
             "CONTRADICTORY",
-            "Local contradiction rule(s): " + "; ".join(contradictions),
+            "Local passed contradiction rule(s): " + "; ".join(contradictions),
             confidence,
             metrics,
         )
     if len(words) < 15:
         return (
             "UNVERIFIED",
-            "Report is too short for reliable checking. Manual review required.",
+            "Local rule check: Report is too short for reliable checking. Manual review required.",
             min(confidence, 45),
             metrics,
         )
     if relevance < 20:
         return (
             "UNVERIFIED",
-            "Low software relevance score. Manual review required.",
+            "Local rule check: Low software relevance score. Manual review required.",
             min(confidence, 50),
             metrics,
         )
     if section_count < 2:
         return (
             "UNVERIFIED",
-            "Insufficient expected/actual/steps evidence. Manual review required.",
+            "Local rule check: Insufficient expected/actual/steps evidence. Manual review required.",
             min(confidence, 60),
             metrics,
         )
 
     return (
         "COHERENT",
-        "Local checks passed. This does not guarantee semantic correctness.",
+        "Local passed. This does not guarantee semantic correctness.",
         confidence,
         metrics,
     )
@@ -738,11 +735,14 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
 
     prd_status = "NOT FOLLOWED"
     prd_explanation = ""
+    prd_engine = "AI / Gemini" if chat_model is not None else "Local / Unavailable"
 
     if not prd_text or not prd_text.strip():
         prd_explanation = "No PRD document provided."
+        prd_engine = "Local / Unavailable"
     elif chat_model is None:
         prd_explanation = "Gemini API is unavailable to verify PRD instructions."
+        prd_engine = "Local / Unavailable"
     else:
         prompt = (
             "You are a strict QA Lead. Compare the Bug Report against the PRD.\n\n"
@@ -753,7 +753,7 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
             "Respond using this exact format:\n"
             "PRD_STATUS: [FOLLOWED or NOT_FOLLOWED]\n"
             "EXPLANATION: [Brief explanation quoting the PRD]\n\n"
-            f"--- PRD EXTRACT ---\n{prd_text[:2500]}\n\n"
+            f"--- PRD EXTRACT ---\n{prd_text[:2000]}\n\n"
             f"--- BUG REPORT ---\n{bug_report}"
         )
 
@@ -761,14 +761,14 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
             return mdl.generate_content(
                 prompt,
                 generation_config=genai.types.GenerationConfig(
-                    temperature=0.0, max_output_tokens=250
+                    temperature=0.0, max_output_tokens=200
                 ),
-                request_options={"timeout": 60.0},
+                request_options={"timeout": 15.0},
             )
 
         raw_text = ""
         last_err = None
-        for _ in range(2):
+        for attempt in range(2):
             try:
                 resp = _call_prd_model(chat_model)
                 raw_text = resp.text or ""
@@ -776,7 +776,8 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
                 break
             except Exception as e:
                 last_err = e
-                time.sleep(1.0)
+                if attempt == 0:
+                    time.sleep(0.5)
 
         if last_err is not None and GEMINI_API_KEY:
             try:
@@ -823,7 +824,7 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
     summary_message = (
         f"### Combined Check Result: **{final_label}**\n\n"
         f"- **Coherence Check ({engine_used}):** `{coherence_status}` ({coh_conf}% confidence) — {coherence_reason}\n"
-        f"- **PRD Instruction Check (AI / Gemini):** `{prd_status}` — {prd_explanation}"
+        f"- **PRD Instruction Check ({prd_engine}):** `{prd_status}` — {prd_explanation}"
     )
 
     return {
@@ -861,6 +862,7 @@ def generate_ai_response(
             generation_config=genai.types.GenerationConfig(
                 temperature=0.2, max_output_tokens=2048
             ),
+            request_options={"timeout": 20.0},
         )
     except Exception as e:
         local_route = predict_component_local(bug_report_context)
