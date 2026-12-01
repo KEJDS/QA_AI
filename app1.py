@@ -658,15 +658,23 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
                 ),
                 request_options={"timeout": 15.0},
             )
-            res = response.text.upper()
+            res = (response.text or "").upper()
             verdict = "CONTRADICTORY" if "CONTRADICTORY" in res else "COHERENT"
 
-            reason = "Semantic logic verified."
-            for line in response.text.splitlines():
-                if "REASON:" in line.upper():
-                    reason = line.split(":", 1)[-1].replace("**", "").strip()
-                    break
-            return verdict, reason, max(confidence, 85), metrics
+            if verdict == "CONTRADICTORY":
+                reason = "Contradictory phrasing detected."
+                for line in (response.text or "").splitlines():
+                    if "REASON:" in line.upper():
+                        reason = line.split(":", 1)[-1].replace("**", "").strip()
+                        break
+                return verdict, reason, max(confidence, 85), metrics
+
+            return (
+                "COHERENT",
+                "Verified by Gemini (local checks also passed).",
+                max(confidence, 85),
+                metrics,
+            )
         except Exception as exc:
             metrics["gemini_error"] = f"{type(exc).__name__}: {exc}"
 
