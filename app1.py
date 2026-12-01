@@ -678,6 +678,13 @@ def verify_semantic_coherence(bug_report: str, use_gemini=False):
         except Exception as exc:
             metrics["gemini_error"] = f"{type(exc).__name__}: {exc}"
 
+    coherence_engine = (
+        "AI (Gemini)"
+        if (use_gemini and chat_model is not None and "gemini_error" not in metrics)
+        else "Local Rules"
+    )
+    metrics["coherence_engine"] = coherence_engine
+
     if absurd_hits:
         return (
             "CONTRADICTORY",
@@ -812,10 +819,11 @@ def run_combined_coherence_and_prd(bug_report: str, prd_text: str, use_gemini=Fa
         else "NOT COHERENT OR NOT FOLLOWED THE INSTRUCTIONS"
     )
 
+    engine_used = coh_metrics.get("coherence_engine", "Local Rules")
     summary_message = (
         f"### Combined Check Result: **{final_label}**\n\n"
-        f"- **Coherence Check:** `{coherence_status}` ({coh_conf}% confidence) — {coherence_reason}\n"
-        f"- **PRD Instruction Check:** `{prd_status}` — {prd_explanation}"
+        f"- **Coherence Check ({engine_used}):** `{coherence_status}` ({coh_conf}% confidence) — {coherence_reason}\n"
+        f"- **PRD Instruction Check (AI / Gemini):** `{prd_status}` — {prd_explanation}"
     )
 
     return {
